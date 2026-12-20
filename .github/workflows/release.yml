@@ -1,0 +1,156 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build and publish
+        required: true
+        default: v0.1.0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: clippy, rustfmt
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config
+      - name: Verify source and tests
+        shell: bash
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Build release binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked --target "$TARGET"
+      - name: Package release archive
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [[ "$TARGET" == *-windows-* ]]; then
+            binary="target/$TARGET/release/pagacode.exe"
+          else
+            binary="target/$TARGET/release/pagacode"
+          fi
+          python_bin=python3
+          if [[ "$RUNNER_OS" == "Windows" ]]; then python_bin=python; fi
+          "$python_bin" scripts/package.py \
+            --target "$TARGET" \
+            --bin "$binary"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pagacode-${{ matrix.target }}
+          path: target/artifacts/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pagacode-*
+          path: dist
+          merge-multiple: true
+      - name: Check packages and generate checksums
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          root = Path('dist')
+          tag = os.environ['RELEASE_TAG'].removeprefix('v')
+          expected = {
+              f'PagaCode-{tag}-aarch64-apple-darwin.tar.gz',
+              f'PagaCode-{tag}-x86_64-apple-darwin.tar.gz',
+              f'PagaCode-{tag}-aarch64-unknown-linux-gnu.tar.gz',
+              f'PagaCode-{tag}-x86_64-unknown-linux-gnu.tar.gz',
+              f'PagaCode-{tag}-x86_64-pc-windows-msvc.zip',
+          }
+          actual = {path.name for path in root.iterdir() if path.is_file() and not path.name.endswith('.sha256')}
+          if actual != expected:
+              raise SystemExit(f'Unexpected release packages: {actual ^ expected}')
+          for archive in sorted(expected):
+              sidecar = root / f'{archive}.sha256'
+              digest = hashlib.sha256((root / archive).read_bytes()).hexdigest()
+              expected_line = f'{digest}  {archive}\n'
+              if sidecar.read_text(encoding='utf-8') != expected_line:
+                  raise SystemExit(f'Invalid checksum sidecar: {sidecar.name}')
+          lines = [
+              f'{hashlib.sha256((root / name).read_bytes()).hexdigest()}  {name}\n'
+              for name in sorted(expected)
+          ]
+          (root / 'checksums.txt').write_text(''.join(lines), encoding='utf-8')
+          PY
+          (cd dist && sha256sum --check checksums.txt)
+      - name: Load release notes
+        id: notes
+        run: |
+          version="${RELEASE_TAG#v}"
+          test -s ".github/releases/v${version}.md"
+          {
+            echo 'body<<EOF'
+            cat ".github/releases/v${version}.md"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_TAG }}
+          fail_on_unmatched_files: true
+          body: ${{ steps.notes.outputs.body }}
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sha256
+            dist/checksums.txt
