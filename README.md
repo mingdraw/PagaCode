@@ -52,7 +52,7 @@ PagaShell 在独立的 SSH 通道上直接请求执行 `pagacode serve`，目录
 | `code`（`--code`） | 增加源码搜索、片段、Git 差异、诊断位置，以及已启用的语言查询 |
 | `writable: true`（`--write`） | 在 `code` 下可预览与应用改动，并在同一连接中回滚 |
 
-下面是可选配置示例。请保留登记命令写入的 `root` 和可选 `registered_as`，按实际机器替换程序绝对路径。Windows JSON 路径可使用 `C:/Program Files/Git/cmd/git.exe` 一类写法。语言 ID 依文件扩展名决定，例如 `c`、`cpp`、`java`、`typescript`、`vue` 和 `rust`。
+登记命令会在发布配置前建立一次远端索引。默认使用 SQLite 保存文件、符号和代码关系图，`--fts` 额外建立正文候选索引，`--memory` 可用于只做临时扫描的项目。索引失败时不会发布半成品登记。下面是可选配置示例。请保留登记命令写入的 `root` 和可选 `registered_as`，按实际机器替换程序绝对路径。Windows JSON 路径可使用 `C:/Program Files/Git/cmd/git.exe` 一类写法。语言 ID 依文件扩展名决定，例如 `c`、`cpp`、`java`、`typescript`、`vue` 和 `rust`。
 
 ```json
 {
@@ -92,14 +92,14 @@ PagaShell 在独立的 SSH 通道上直接请求执行 `pagacode serve`，目录
 
 | 索引模式 | 行为 |
 | --- | --- |
-| `memory` | 默认仅在当前进程中缓存文件表及按需生成的符号，正文搜索按候选文件扫描 |
+| `memory` | 仅在当前进程中缓存文件表及按需生成的符号，正文搜索按候选文件扫描 |
 | `sqlite`（`--sqlite`） | 远端保留文件路径、变更标记、校验值及符号，连接间可复用 |
 | `fts`（`--fts`） | 额外使用 SQLite FTS5 的内容无存储模式及 trigram 分词，先选候选文件，再读取原文件核验 |
 
 `fts` 对区分大小写、至少三个字符的 UTF-8 字面量检索生效。符号检索可用同一索引筛选文件，再按 Tree-sitter 声明确认。短词、正则、忽略大小写及旧编码的正文检索直接扫描，默认不会为这类查询预建全文索引。FTS 的倒排索引仍可泄露或重建部分内容，必须按源码同级保护。远端状态位于配置旁的 `state-<ID>-<策略摘要>`。停止连接不会删除持久化索引或任务摘要。
 
 - 自动监听文件变更，结合文件元数据增量更新。没有可用监听器时按需轮询。发现不一致可强制 `refresh`。默认遵循适用的 `.ignore` 和 `.gitignore`，跳过常见产物目录。忽略规则仅控制检索范围，不构成已知路径的访问控制。
-- Tree-sitter 支持 Rust、Go、Java、Dart、JavaScript、TypeScript、TSX、Python、C、C++ 和 Vue 顶层 JS/TS 脚本块的常见声明。符号并非完整的类型分析。重名时先检索再按行读取。LSP 仅支持定义、引用、悬停与拉取式诊断，具体取决于服务器能力。
+- 注册摘要会识别 Rust、Go、Java、Dart、JavaScript、TypeScript、TSX、Python、C、C++、Vue、C#、Kotlin、Swift、Ruby、Bash、PHP、Lua、Scala，以及 HTML、CSS、JSON、YAML、TOML、XML、SQL、Markdown、Terraform、Protocol Buffers、PowerShell、Perl、R、Zig、Objective-C/C++、Groovy、Elixir、Erlang、Haskell、Julia、F#、Solidity、Verilog、Dockerfile 和 Makefile。前一组语言建立 Tree-sitter 声明和引用拓扑，后一组先建立安全的文件/正文索引，避免把无语义解析器的格式误报为完整类型关系。符号并非完整的类型分析。重名时先检索再按行读取。LSP 仅支持定义、引用、悬停与拉取式诊断，具体取决于服务器能力。
 - 相对路径统一用 `/`。拒绝路径穿越、符号链接、硬链接、常见凭据路径与部分敏感内容。规则可能误判，无法识别所有机密。文件上限 2 MiB，默认 UTF-8，也可显式指定 `gb18030`、`big5` 或 `windows-1252`。写入要求原文可无损往返编码。Windows 下目标的所有者、组或 DACL 与暂存文件不同时拒绝替换。
 - 每批最多 12 个范围或文件，读回的正文共约 16 KB。行号和 UTF-16 列号从 1 开始。支持 `if_sha256` 和 `if_result_sha256`。检索每页默认 30 条、最多 150 条。单次遍历至多 10 万个条目，正文扫描预算 256 MiB，超限时检查 `incomplete` 和续查位置。大型仓库可按模块登记。
 - 补丁预览只在内存中保留，最多 4 份、10 分钟有效。应用前重验 SHA-256，逐文件替换。多文件操作可能部分成功，检查 `count`、`files`、`failed_path` 与 `error`。回滚要求文件仍是应用后的版本，只保留本连接最近 8 个已应用批次，最多 1 小时。写入超时或断连后请先核对实际文件状态。

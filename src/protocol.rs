@@ -70,7 +70,7 @@ impl Session {
         let p = &self.grant.policy;
         json!({"protocol":VERSION,"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,
             "arch":std::env::consts::ARCH,"project":self.grant.id,"access":p.access,
-            "writable":p.writable,"git":p.git.is_some(),"index":p.index,
+            "writable":p.writable,"git":p.git.is_some(),"index":p.index,"graph":p.access>=Access::View,
             "tasks":p.tasks.keys().collect::<Vec<_>>(),"languages":p.languages.keys().collect::<Vec<_>>(),
             "cache":self.index.as_ref().map(Index::status)})
     }
@@ -92,7 +92,7 @@ impl Session {
                 parse_args::<Empty>(args)?;
                 Ok(self.info())
             }
-            "search" | "refresh" if view => {
+            "search" | "refresh" | "graph" if view => {
                 if !code
                     && op == "search"
                     && !matches!(args["kind"].as_str(), Some("file" | "symbol"))
@@ -106,6 +106,8 @@ impl Session {
                 if op == "refresh" {
                     parse_args::<Empty>(args)?;
                     index.refresh(&self.root)
+                } else if op == "graph" {
+                    index.graph(&self.root, args)
                 } else {
                     index.search(&self.root, args)
                 }
@@ -206,6 +208,7 @@ pub fn main_cli() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("serve") if args.len() == 1 => serve(),
         Some("register") => config::register(&args[1..]),
+        Some("ssh") => crate::windows_ssh::run(&args[1..]),
         Some("__worker") if args.len() == 4 => process::worker(&args[1], &args[2], &args[3]),
         Some("--version") => {
             println!(
@@ -217,7 +220,7 @@ pub fn main_cli() -> Result<()> {
         }
         Some("--help") | None => {
             println!(
-                "PagaCode\n  pagacode register ID ABSOLUTE_DIRECTORY [--view|--code] [--write] [--sqlite|--fts]\n  pagacode serve    # stdio JSON Lines, no network listener\n  pagacode --version"
+                "PagaCode\n  pagacode register ID ABSOLUTE_DIRECTORY [--view|--code] [--write] [--sqlite|--fts|--memory]\n  pagacode ssh status  # Windows only\n  pagacode ssh enable [--allow-from IP]  # local administrator approval\n  pagacode serve    # stdio JSON Lines, no network listener\n  pagacode --version"
             );
             Ok(())
         }

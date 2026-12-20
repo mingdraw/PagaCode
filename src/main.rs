@@ -1,5 +1,6 @@
 mod config;
 mod files;
+mod graph;
 mod index;
 mod lsp;
 mod patch;
@@ -8,13 +9,14 @@ mod protocol;
 mod report;
 mod symbols;
 mod vcs;
+mod windows_ssh;
 
 fn main() -> std::process::ExitCode {
     match protocol::main_cli() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(code) => {
             eprintln!("PagaCode: {code}");
-            std::process::ExitCode::FAILURE
+            windows_ssh::exit_code(code)
         }
     }
 }

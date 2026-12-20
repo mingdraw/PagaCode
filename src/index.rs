@@ -1,5 +1,6 @@
 use crate::config::{IndexMode, private_dir, tool_path};
 use crate::files::{MAX_FILE, Root, check_path, codec, digest, nonce, sensitive};
+use crate::graph;
 use crate::protocol::{Result, parse_args};
 use crate::symbols::{self, Symbol};
 use globset::Glob;
@@ -127,6 +128,8 @@ pub struct Index {
     limited: bool,
     indexed: bool,
     pending_index: bool,
+    data_version: i64,
+    graph: Option<Value>,
 }
 
 #[derive(Deserialize, PartialEq, Default)]
@@ -196,6 +199,10 @@ impl Index {
         if mode == IndexMode::Fts {
             conn.execute_batch("CREATE VIRTUAL TABLE IF NOT EXISTS grams USING fts5(body,content='',contentless_delete=1,tokenize='trigram case_sensitive 1');").map_err(db_err)?;
         }
+        graph::init(&conn)?;
+        let data_version = conn
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .map_err(db_err)?;
         let dirty = Arc::new(Mutex::new(Pending::default()));
         let changed = dirty.clone();
         let watched = root.path.clone();
@@ -226,6 +233,8 @@ impl Index {
             limited: false,
             indexed: false,
             pending_index: false,
+            data_version,
+            graph: None,
         })
     }
 
@@ -241,11 +250,21 @@ impl Index {
     pub fn status(&self) -> Value {
         json!({"index":self.mode,"watching":self.watcher.is_some(),"files":self.files.len(),
             "indexed":self.indexed,"dirty":self.has_changes(),"skipped":self.skipped+self.sync_skipped,
-            "incomplete":self.limited||self.pending_index,"revision":self.revision})
+            "incomplete":self.limited||self.pending_index,"revision":self.revision,"graph":self.graph})
     }
 
     fn scan(&mut self, root: &Root, force: bool, until: Instant) -> Result<()> {
-        let dirty = std::mem::take(&mut *self.dirty.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut dirty = std::mem::take(&mut *self.dirty.lock().unwrap_or_else(|e| e.into_inner()));
+        let version = self
+            .conn
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .map_err(db_err)?;
+        if self.data_version != version {
+            self.data_version = version;
+            self.indexed = false;
+            self.revision = nonce()?;
+            dirty.rescan = true;
+        }
         // File notifications can be coalesced. Reconcile the tree periodically,
         // and on creates, renames, removals or ignore-file changes.
         if !force
@@ -462,19 +481,24 @@ impl Index {
                     continue;
                 }
             };
-            let symbols = symbols::parse(path, &doc.text)
-                .ok()
-                .and_then(|s| serde_json::to_string(&s).ok());
+            let analysis = symbols::analyze(path, &doc.text).ok();
+            let symbols = analysis
+                .as_ref()
+                .and_then(|s| serde_json::to_string(&s.symbols).ok());
             without_symbols += usize::from(symbols.is_none());
             tx.execute(
                 "INSERT INTO files(path,stamp,hash,symbols) VALUES(?,?,?,?)",
                 params![path, entry.stamp, doc.sha, symbols],
             )
             .map_err(db_err)?;
+            let file_id = tx.last_insert_rowid();
+            if let Some(facts) = analysis {
+                graph::insert(&tx, file_id, path, &facts)?;
+            }
             if fts {
                 tx.execute(
                     "INSERT INTO grams(rowid,body) VALUES(?,?)",
-                    params![tx.last_insert_rowid(), doc.text],
+                    params![file_id, doc.text],
                 )
                 .map_err(db_err)?;
             }
@@ -493,7 +517,9 @@ impl Index {
             tx.execute("DELETE FROM files WHERE id=?", [id])
                 .map_err(db_err)?;
         }
+        let graph = graph::summary(&tx)?;
         tx.commit().map_err(db_err)?;
+        self.graph = Some(graph);
         for p in processed {
             self.changed.remove(&p);
         }
@@ -509,6 +535,32 @@ impl Index {
         self.scan(root, true, end)?;
         self.sync(root, true, end)?;
         Ok(self.status())
+    }
+
+    pub fn graph(&mut self, root: &Root, args: Value) -> Result<Value> {
+        let query = graph::Query::parse(args)?;
+        let end = Instant::now() + Duration::from_secs(18);
+        self.scan(root, false, end)?;
+        self.sync(root, false, end)?;
+        // Don't join stale nodes left by a partial incremental rebuild.
+        if !self.indexed {
+            return Ok(
+                json!({"revision":self.revision,"roots":[],"nodes":[],"edges":[],"incomplete":true}),
+            );
+        }
+        let pending = self.has_changes()
+            || self
+                .graph
+                .as_ref()
+                .is_some_and(|g| g["truncated_files"] != 0);
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let version = tx
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .map_err(db_err)?;
+        if version != self.data_version {
+            return Err("stale_cursor");
+        }
+        graph::query(&tx, query, &self.revision, pending)
     }
 
     fn candidates(&self, s: &Search) -> Result<Option<HashSet<String>>> {

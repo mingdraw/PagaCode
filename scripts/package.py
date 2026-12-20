@@ -64,6 +64,8 @@ def package(target, exe, out, extra_notices=()):
     }
     out.mkdir(parents=True, exist_ok=True)
     if windows:
+        members["Enable-SSH.cmd"] = (ROOT / "scripts/Enable-SSH.cmd").read_text(
+            encoding="ascii").replace("\n", "\r\n").encode("ascii")
         artifact = out / f"{base}.zip"
         with zipfile.ZipFile(artifact, "w", zipfile.ZIP_DEFLATED) as zip_file:
             for filename, data in members.items():

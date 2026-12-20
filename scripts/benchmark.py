@@ -48,7 +48,8 @@ def sample(count):
             f"package example;\npublic class {name} {{\n"
             + "".join(f"    int compute{j:03d}(int value) {{ return value + {j}; }}\n"
                       for j in range(160))
-            + f"    int lookup{name}(int key) {{ return key + {i}; }}\n}}\n"
+            + f"    int lookup{name}(int key) {{ return {name}.helper{name}(key) + {i}; }}\n"
+            + f"    static int helper{name}(int key) {{ return key; }}\n}}\n"
         )
 
 
@@ -93,9 +94,10 @@ def measure(binary, count, rounds, tmp, tokens=False):
         out["fts_first_regex_ms"] = elapsed
         assert not c.call("status")[0]["cache"]["indexed"]
     for mode in ("memory", "fts"):
-        subprocess.run([binary, "register", mode, root, "--code"]
-                       + (["--fts"] if mode == "fts" else []),
+        started = time.perf_counter()
+        subprocess.run([binary, "register", mode, root, "--code", "--" + mode],
                        env=env, stdout=subprocess.DEVNULL, check=True)
+        out[mode + "_registration_ms"] = (time.perf_counter() - started) * 1000
         with connect(binary, env, mode) as c:
             page, elapsed, _ = c.call("search", query=needle)
             assert len(page["rows"]) == 1 and not page["incomplete"], page
@@ -125,6 +127,17 @@ def measure(binary, count, rounds, tmp, tokens=False):
             "search", **query, if_result_sha256=page["result_sha256"])
         assert same["unchanged"]
         results = {"search": page, "same_search": same}
+        graph_query = dict(symbol=needle, relation="calls", direction="out")
+        times = []
+        for _ in range(rounds):
+            graph, elapsed, out["graph_bytes"] = c.call("graph", **graph_query)
+            assert len(graph["edges"]) == 1 and graph["nodes"][1]["name"] == "helper" + name, graph
+            times.append(elapsed)
+        out["graph_p50_ms"] = statistics.median(times)
+        repeat, _, out["same_graph_bytes"] = c.call(
+            "graph", **graph_query, if_result_sha256=graph["result_sha256"])
+        assert repeat["unchanged"]
+        results.update(graph=graph, same_graph=repeat)
         match, _, out["symbol_search_bytes"] = c.call(
             "search", kind="symbol", query=needle)
         assert len(match["rows"]) == 1 and match["rows"][0]["path"] == file.name

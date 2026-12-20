@@ -320,7 +320,7 @@ pub fn register(args: &[String]) -> Result<()> {
         registered_as: (!matches_root(&root, &args[1])).then(|| PathBuf::from(&args[1])),
         access: Access::Status,
         writable: false,
-        index: IndexMode::Memory,
+        index: IndexMode::Sqlite,
         git: None,
         tasks: BTreeMap::new(),
         languages: BTreeMap::new(),
@@ -330,6 +330,7 @@ pub fn register(args: &[String]) -> Result<()> {
             "--view" => p.access = Access::View,
             "--code" => p.access = Access::Code,
             "--write" => p.writable = true,
+            "--memory" => p.index = IndexMode::Memory,
             "--sqlite" => p.index = IndexMode::Sqlite,
             "--fts" => p.index = IndexMode::Fts,
             _ => return Err("invalid_option"),
@@ -353,6 +354,20 @@ pub fn register(args: &[String]) -> Result<()> {
     };
     if cfg.projects.contains_key(&args[0]) {
         return Err("already_registered");
+    }
+    // Build the local graph before publishing the new registration. Only the
+    // operator can do this. A status-only stdio grant can never query it.
+    if p.index != IndexMode::Memory {
+        let hash = policy_hash(&p)?;
+        let state = canonical.join(format!("state-{}-{}", args[0], &hash[..16]));
+        let root = crate::files::Root::new(&root)?;
+        let mut index = crate::index::Index::new(&root, &state, p.index)?;
+        let report = index.refresh(&root)?;
+        root.verify_root()?;
+        println!(
+            "Topology {} incomplete={}",
+            report["graph"], report["incomplete"]
+        );
     }
     cfg.projects.insert(args[0].clone(), p);
     let tmp = parent.join(format!("{}.tmp", nonce()?));

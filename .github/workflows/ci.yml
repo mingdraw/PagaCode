@@ -23,6 +23,12 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Test Windows provisioning with mocked services
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          .\tests\windows_ssh.ps1
+          .\target\debug\pagacode.exe ssh status
       - run: cargo test --locked --test stdio native_build_and_diagnostics -- --ignored
       - name: Check real C language queries
         if: runner.os == 'macOS'

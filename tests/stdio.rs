@@ -133,6 +133,140 @@ impl Client {
     }
 }
 
+#[test]
+fn registration_builds_declaration_graph_without_returning_source() {
+    let p = Project::new();
+    p.write("src/Base.java", "class Base {}");
+    p.write(
+        "src/Tax.java",
+        "class Tax { static int fee() { return 1; } }",
+    );
+    p.write(
+        "src/Other.java",
+        "class Other { static int fee() { return 0; } }",
+    );
+    p.write("src/Order.java", "class Order extends Base {\n int total(){ return Tax.fee(); }\n int checkout(){ return total(); }\n}");
+    p.write(
+        "src/Fake.java",
+        "class Fake { String token=\"never\"; int hidden(){return total();} }",
+    );
+    p.write("src/No.js", "function bad(){ total(); }");
+    p.write(
+        "src/client.ts",
+        "import {pay} from './pay';\nexport function submit(){ /* total() */ pay(); }",
+    );
+    p.write(
+        "src/pay.ts",
+        "export function pay(){ return 'not a symbol'; }",
+    );
+    p.write("src/index.html", "<main>demo</main>");
+    p.write("src/theme.css", "main { color: red; }");
+    p.write("src/settings.yaml", "name: demo\n");
+    p.write("Dockerfile", "FROM scratch\n");
+    let registered = Command::new(BIN)
+        .env("PAGACODE_CONFIG", &p.config)
+        .args(["register", "prebuilt"])
+        .arg(&p.root)
+        .arg("--view")
+        .output()
+        .unwrap();
+    assert!(registered.status.success());
+    let path = fs::read_dir(p.config.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("state-prebuilt-")
+        })
+        .unwrap()
+        .path();
+    let db = rusqlite::Connection::open_with_flags(
+        path.join("files-v1.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM graph_refs WHERE target='fee' AND kind='calls'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    let mut c = p.connect();
+    let info = c.ok(
+        "hello",
+        json!({"protocol":1,"project":"prebuilt","access":"view"}),
+    );
+    assert_eq!(info["graph"], true);
+    let cache = c.ok("refresh", json!({}));
+    assert_eq!(cache["graph"]["languages"]["html"], 1);
+    assert_eq!(cache["graph"]["languages"]["css"], 1);
+    assert_eq!(cache["graph"]["languages"]["yaml"], 1);
+    assert_eq!(cache["graph"]["languages"]["dockerfile"], 1);
+    let req = json!({"symbol":"checkout","depth":2,"relation":"calls","direction":"out"});
+    let r = c.ok("graph", req.clone());
+    assert_eq!(r["edges"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(r["nodes"][2]["path"], "src/Tax.java");
+    assert!(!r.to_string().contains("return"));
+    let mut again = req.clone();
+    again["if_result_sha256"] = r["result_sha256"].clone();
+    assert_eq!(c.ok("graph", again)["unchanged"], true);
+    let incoming = c.ok(
+        "graph",
+        json!({"symbol":"total","relation":"calls","direction":"in"}),
+    );
+    assert_eq!(incoming["nodes"].as_array().unwrap().len(), 2, "{incoming}");
+    assert_eq!(incoming["edges"][0]["from"], 1);
+    let base = c.ok("graph", json!({"symbol":"Order","relation":"inherits"}));
+    assert_eq!(base["nodes"][1]["name"], "Base", "{base}");
+    let imports = c.ok(
+        "graph",
+        json!({"path":"src/client.ts","relation":"imports"}),
+    );
+    assert_eq!(imports["nodes"][1]["path"], "src/pay.ts", "{imports}");
+    let file = c.ok(
+        "graph",
+        json!({"path":"src/Order.java","relation":"contains","depth":2,"limit":2}),
+    );
+    assert_eq!(file["truncated"], true, "{file}");
+    assert_eq!(
+        c.call("graph", json!({"path":"../outside"}))["error"],
+        "invalid_path"
+    );
+    assert_eq!(
+        c.call("graph", json!({"symbol":"total","raw":true}))["error"],
+        "invalid_arguments"
+    );
+    for bad in [json!({}), json!({"symbol":"total","depth":4})] {
+        assert_eq!(c.call("graph", bad)["error"], "invalid_query");
+    }
+    let mut status = p.open("status");
+    assert_eq!(status.call("graph", req.clone())["error"], "access_denied");
+    p.write(
+        "src/Order.java",
+        "class Order { int checkout() { return fee(); } }",
+    );
+    c.ok("refresh", json!({}));
+    let ambiguous = c.ok("graph", req.clone());
+    assert_eq!(ambiguous["edges"][0]["ambiguous"], true);
+    assert_eq!(ambiguous["edges"].as_array().unwrap().len(), 2);
+    fs::remove_file(p.root.join("src/Tax.java")).unwrap();
+    drop(c);
+    let mut c = p.connect();
+    c.ok(
+        "hello",
+        json!({"protocol":1,"project":"prebuilt","access":"view"}),
+    );
+    let changed = c.ok("graph", req);
+    assert_eq!(changed["edges"].as_array().unwrap().len(), 1, "{changed}");
+    assert_eq!(changed["nodes"][1]["path"], "src/Other.java");
+    assert!(changed["edges"][0].get("ambiguous").is_none());
+}
+
 // Exercise exactly the command sent by PagaShell, without Bash, a PTY or
 // PowerShell pipelines that could transform UTF-8. These are shell tests,
 // not a substitute for an administrator-approved SSH deployment check.
