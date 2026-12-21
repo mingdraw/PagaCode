@@ -103,7 +103,9 @@ fn prepare(root: &Root, change: Change, diff: &mut String) -> Result<Option<Item
                     return Err("match_count");
                 }
                 if new.len() > old.len()
-                    && (new.len() - old.len()) * count > MAX_FILE.saturating_sub(value.len())
+                    && (new.len() - old.len())
+                        .checked_mul(count)
+                        .is_none_or(|add| add > MAX_FILE.saturating_sub(value.len()))
                 {
                     return Err("too_large");
                 }

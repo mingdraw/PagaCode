@@ -15,7 +15,6 @@ fn db_err(_: rusqlite::Error) -> &'static str {
 }
 
 pub fn init(db: &Connection) -> Result<()> {
-    // Legacy file/symbol-only databases are repopulated on the next sync.
     db.execute_batch(
         "PRAGMA foreign_keys=ON;
         CREATE TABLE IF NOT EXISTS graph_nodes(
@@ -35,13 +34,16 @@ pub fn init(db: &Connection) -> Result<()> {
     ",
     )
     .map_err(db_err)?;
+    // Version 2 re-parses unchanged files once for the new declaration filters,
+    // case-insensitive extensions and call qualifiers. Bounded sync can resume
+    // unfinished rows using the same invalid stamp as a manual refresh.
     if db
         .query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
         .map_err(db_err)?
-        < 1
+        < 2
     {
         db.execute_batch(
-            "BEGIN IMMEDIATE; UPDATE files SET stamp=''; PRAGMA user_version=1; COMMIT;",
+            "BEGIN IMMEDIATE; UPDATE files SET stamp=''; PRAGMA user_version=2; COMMIT;",
         )
         .map_err(db_err)?;
     }
@@ -141,20 +143,22 @@ pub fn summary(db: &Connection) -> Result<Value> {
     // capability separate from language discovery.
     let mut languages = BTreeMap::<String, usize>::new();
     let mut files = db
-        .prepare_cached("SELECT path FROM files")
+        .prepare_cached("SELECT path FROM files WHERE hash!=''")
         .map_err(db_err)?;
     let paths = files
         .query_map([], |r| r.get::<_, String>(0))
         .map_err(db_err)?;
     for path in paths {
         let path = path.map_err(db_err)?;
-        if let Some(lang) = language_id_for_file(&path) {
+        if let Some(lang) = crate::symbols::file_language_id(&path) {
             *languages.entry(lang.to_owned()).or_default() += 1;
         }
     }
     let mut stmt = db
         .prepare_cached(
-            "SELECT COUNT(*),COALESCE(SUM(truncated),0) FROM graph_nodes WHERE kind!='file'",
+            "SELECT COALESCE(SUM(CASE WHEN kind!='file' THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN kind='file' THEN truncated ELSE 0 END),0)
+             FROM graph_nodes",
         )
         .map_err(db_err)?;
     let mut symbols = 0;
@@ -171,10 +175,6 @@ pub fn summary(db: &Connection) -> Result<Value> {
     Ok(
         json!({"languages":languages,"symbols":symbols,"references":refs,"truncated_files":truncated}),
     )
-}
-
-fn language_id_for_file(path: &str) -> Option<&'static str> {
-    crate::symbols::file_language_id(path)
 }
 
 #[derive(Deserialize)]
@@ -415,4 +415,45 @@ pub fn query(db: &Connection, q: Query, revision: &str, incomplete: bool) -> Res
     }
     value["result_sha256"] = json!(hash);
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::symbols::{SourceMap, Symbol};
+
+    #[test]
+    fn summary_excludes_skipped_files_and_counts_truncated_files() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, stamp TEXT NOT NULL, hash TEXT NOT NULL, symbols TEXT);",
+        )
+        .unwrap();
+        init(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO files(path,stamp,hash,symbols) VALUES('secret.rs','s1','',NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO files(path,stamp,hash,symbols) VALUES('src/main.rs','s2','abc','[]')",
+            [],
+        )
+        .unwrap();
+        let file_id = conn.last_insert_rowid();
+        let mut facts = SourceMap::default();
+        facts.symbols.push(Symbol {
+            name: "run".into(),
+            kind: "function_item".into(),
+            line: 1,
+            end_line: 3,
+        });
+        facts.parents.push(0);
+        facts.truncated = true;
+        insert(&conn, file_id, "src/main.rs", &facts).unwrap();
+        let report = summary(&conn).unwrap();
+        assert_eq!(report["languages"], json!({"rust": 1}));
+        assert_eq!(report["symbols"], 1);
+        assert_eq!(report["truncated_files"], 1);
+    }
 }

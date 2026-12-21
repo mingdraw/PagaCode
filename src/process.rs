@@ -21,7 +21,7 @@ use std::{
 // or working directory supplied by the client.
 pub fn command(exe: &Path, root: &Path) -> Command {
     let mut cmd = Command::new(exe);
-    cmd.current_dir(root)
+    cmd.current_dir(config::tool_path(root))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -84,6 +84,7 @@ fn capture(mut stream: impl Read + Send + 'static, max: usize) -> mpsc::Receiver
                     out.extend_from_slice(&buf[..used]);
                     truncated |= used != n;
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => {
                     truncated = true;
                     break;

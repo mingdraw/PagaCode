@@ -28,6 +28,16 @@ pub fn sensitive(text: &str) -> bool {
     SENSITIVE.is_match(text)
 }
 
+pub fn unsafe_label(text: &str) -> bool {
+    static UNSAFE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)[\x00-\x1f\x7f]|://|private key|(?:password|secret|api[_-]?key|token|authorization)\s*[:=]",
+        )
+        .unwrap()
+    });
+    UNSAFE.is_match(text) || sensitive(text)
+}
+
 fn forbidden(s: &str) -> bool {
     let name = s.to_ascii_lowercase();
     let stem = name.split('.').next().unwrap_or("");
@@ -93,7 +103,7 @@ pub fn check_path(path: &str) -> Result<()> {
     if path.len() > 2048
         || path.split('/').count() > 64
         || path.split('/').any(forbidden)
-        || sensitive(path)
+        || unsafe_label(path)
     {
         return Err("invalid_path");
     }
@@ -559,4 +569,32 @@ pub fn read_ranges(root: &Root, args: Value) -> Result<Value> {
         batch.push(row);
     }
     Ok(json!({"files":batch}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_path_rejects_unsafe_labels_matching_client_validator() {
+        for bad in [
+            "private key.txt",
+            "docs/My Private Key.md",
+            "my_token=.txt",
+            "apikey=.json",
+            "API-Key\u{a0}=.txt",
+            "passwd=example.txt",
+            "secret= .txt",
+        ] {
+            assert!(check_path(bad).is_err(), "{bad}");
+        }
+        for ok in [
+            "src/PrivateKey.java",
+            "src/token_store.rs",
+            "src/secrets.rs",
+            "src/api_key_handler.rs",
+        ] {
+            assert!(check_path(ok).is_ok(), "{ok}");
+        }
+    }
 }

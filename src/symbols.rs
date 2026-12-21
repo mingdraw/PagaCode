@@ -87,11 +87,12 @@ pub struct Symbol {
 }
 
 pub fn language_id(path: &str) -> Result<&'static str> {
-    match Path::new(path)
+    let ext = Path::new(path)
         .extension()
         .and_then(|v| v.to_str())
         .unwrap_or_default()
-    {
+        .to_ascii_lowercase();
+    match ext.as_str() {
         "java" => Ok("java"),
         "dart" => Ok("dart"),
         "go" => Ok("go"),
@@ -256,7 +257,11 @@ fn vue(tree: &Tree, text: &str, deadline: Instant, out: &mut SourceMap) -> Resul
                     if let (Some(key), Some(val)) = (attr.named_child(0), attr.named_child(1))
                         && text.get(key.byte_range()) == Some("lang")
                     {
-                        path = match text[val.byte_range()].trim_matches(['\'', '"']) {
+                        path = match text
+                            .get(val.byte_range())
+                            .unwrap_or("")
+                            .trim_matches(['\'', '"'])
+                        {
                             "ts" | "typescript" => "block.ts",
                             "tsx" => "block.tsx",
                             "js" | "jsx" | "javascript" => "block.js",
@@ -264,14 +269,11 @@ fn vue(tree: &Tree, text: &str, deadline: Instant, out: &mut SourceMap) -> Resul
                         };
                     }
                 }
-            } else if child.kind() == "raw_text" && path != "unsupported" {
-                parse_source(
-                    path,
-                    &text[child.byte_range()],
-                    deadline,
-                    child.start_position().row,
-                    out,
-                )?;
+            } else if child.kind() == "raw_text"
+                && path != "unsupported"
+                && let Some(raw) = text.get(child.byte_range())
+            {
+                parse_source(path, raw, deadline, child.start_position().row, out)?;
             }
         }
     }
@@ -350,9 +352,10 @@ fn parse_source(
         let source = scopes.last().map_or(0, |s| s.1);
         if let Some(id) = name_node(node)
             && let Some(name) = text.get(id.byte_range())
-            && !name.is_empty()
+            && !name.trim().is_empty()
             && name.len() <= 256
             && !name.chars().any(char::is_control)
+            && !crate::files::unsafe_label(name)
         {
             let mut last = node;
             if matches!(
@@ -439,14 +442,34 @@ fn reference(
                 .or_else(|| field("macro"))
                 .or_else(|| node.named_child(0))?;
             let raw = text.get(callee.byte_range())?.trim_end_matches('!');
-            let mut parts = raw.rsplit(['.', ':', '>', '\\']);
-            let name = parts.next()?;
+            let (prefix, name) = match raw.rsplit_once(['.', ':', '>', '\\']) {
+                Some((head, tail)) => {
+                    (Some((head.trim(), raw.as_bytes()[head.len()])), tail.trim())
+                }
+                None => (None, raw.trim()),
+            };
             let receiver = field("object")
                 .and_then(|n| text.get(n.byte_range()))
-                .or_else(|| parts.next());
-            if let Some(ty) =
-                receiver.filter(|s| identifier(s) && s.starts_with(char::is_uppercase))
-            {
+                .map(str::trim)
+                .or_else(|| {
+                    let (head, sep) = prefix?;
+                    if sep == b'>' && head.ends_with('-') {
+                        return None;
+                    }
+                    let head = if sep == b'.' {
+                        head.strip_suffix('?').unwrap_or(head).trim()
+                    } else {
+                        head
+                    };
+                    head.rsplit(['.', ':', '>', '\\']).next().map(str::trim)
+                });
+            if let Some(ty) = receiver.filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 256
+                    && s.starts_with(char::is_uppercase)
+                    && s.chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            }) {
                 qualifier = Some(ty.to_owned());
             }
             ("calls", name)
@@ -634,5 +657,39 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("read", 4, 6), ("add", 9, 9)]
         );
+    }
+
+    #[test]
+    fn uppercase_extensions_are_parsed() {
+        assert_eq!(language_id("Main.JAVA").unwrap(), "java");
+        assert_eq!(language_id("App.CPP").unwrap(), "cpp");
+        let parsed = analyze("Main.JAVA", "class Main { void run() {} }").unwrap();
+        assert!(parsed.symbols.iter().any(|s| s.name == "Main"));
+        assert!(parsed.symbols.iter().any(|s| s.name == "run"));
+    }
+
+    #[test]
+    fn arrow_and_optional_chaining_calls_keep_valid_qualifiers() {
+        let cpp = analyze("a.cpp", "void run(Ledger* Ledger) { Ledger->pay(); }").unwrap();
+        let cpp_call = cpp
+            .refs
+            .iter()
+            .find(|r| r.kind == "calls" && r.target == "pay")
+            .unwrap();
+        assert_eq!(cpp_call.qualifier, None);
+
+        let ts = analyze("a.ts", "function run() { Tax?.fee(); }").unwrap();
+        let ts_call = ts
+            .refs
+            .iter()
+            .find(|r| r.kind == "calls" && r.target == "fee")
+            .unwrap();
+        assert_eq!(ts_call.qualifier.as_deref(), Some("Tax"));
+    }
+
+    #[test]
+    fn filters_unsafe_or_blank_error_recovered_symbol_names() {
+        let parsed = analyze("a.cpp", "void (token=1) {}").unwrap();
+        assert!(parsed.symbols.is_empty(), "{parsed:?}");
     }
 }

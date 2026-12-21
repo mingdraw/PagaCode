@@ -203,6 +203,7 @@ fn registration_builds_declaration_graph_without_returning_source() {
     );
     assert_eq!(info["graph"], true);
     let cache = c.ok("refresh", json!({}));
+    assert_eq!(cache["graph"]["languages"]["java"], 4);
     assert_eq!(cache["graph"]["languages"]["html"], 1);
     assert_eq!(cache["graph"]["languages"]["css"], 1);
     assert_eq!(cache["graph"]["languages"]["yaml"], 1);
@@ -800,4 +801,42 @@ fn scoped_git_status_and_diff() {
             .unwrap()
             .contains("+working")
     );
+}
+
+#[test]
+fn graph_resolves_optional_chaining_and_pointer_calls() {
+    let p = Project::new();
+    p.write(
+        "src/Tax.ts",
+        "export class Tax { static fee() { return 1; } }",
+    );
+    p.write(
+        "src/Other.ts",
+        "export class Other { static fee() { return 0; } }",
+    );
+    p.write("src/call.ts", "function run() { return Tax?.fee(); }");
+    p.write(
+        "src/ledger.cpp",
+        "class Ledger { void pay() {} };\nvoid runCpp(Ledger* Ledger) { Ledger->pay(); }",
+    );
+    p.write("src/Main.JAVA", "class Main { void hello() {} }");
+    let mut c = p.open("code");
+    let ts_graph = c.ok(
+        "graph",
+        json!({"symbol":"run","relation":"calls","direction":"out"}),
+    );
+    assert_eq!(ts_graph["edges"].as_array().unwrap().len(), 1, "{ts_graph}");
+    assert_eq!(ts_graph["nodes"][1]["path"], "src/Tax.ts");
+    let cpp_graph = c.ok(
+        "graph",
+        json!({"symbol":"runCpp","relation":"calls","direction":"out"}),
+    );
+    assert_eq!(
+        cpp_graph["edges"].as_array().unwrap().len(),
+        1,
+        "{cpp_graph}"
+    );
+    assert_eq!(cpp_graph["nodes"][1]["name"], "pay");
+    let java_sym = c.ok("search", json!({"kind":"symbol","query":"hello"}));
+    assert_eq!(java_sym["rows"][0]["path"], "src/Main.JAVA");
 }

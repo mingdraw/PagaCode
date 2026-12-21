@@ -1,6 +1,6 @@
 use crate::{
     config::{Policy, Program, tool_path},
-    files::{Root, check_path, sensitive},
+    files::{Root, sensitive},
     process::{self, Group},
     protocol::{Result, bounded_line, parse_args},
     symbols::language_id,
@@ -96,7 +96,7 @@ impl Server {
             next_id: 0,
             language: lang.into(),
         };
-        let uri = Url::from_directory_path(&root.path)
+        let uri = Url::from_directory_path(tool_path(&root.path))
             .map_err(|_| "invalid_uri")?
             .to_string();
         let init=s.request("initialize",json!({
@@ -154,18 +154,36 @@ impl Server {
     }
 }
 
+#[cfg(any(windows, test))]
+fn windows_location_relative(root: &str, file: &str) -> Option<String> {
+    fn normal(path: &str) -> String {
+        let path = path.replace('\\', "/");
+        if let Some(unc) = path.strip_prefix("//?/UNC/") {
+            return format!("//{unc}");
+        }
+        path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+    }
+    let base = normal(root);
+    let base = base.trim_end_matches('/');
+    let path = normal(file);
+    if !path.get(..base.len())?.eq_ignore_ascii_case(base) {
+        return None;
+    }
+    let rel = path.get(base.len()..)?.strip_prefix('/')?;
+    crate::files::check_path(rel).ok()?;
+    Some(rel.to_owned())
+}
+
 fn location(root: &Root, uri: &str) -> Option<String> {
     let file = Url::parse(uri).ok()?.to_file_path().ok()?;
-    let path = tool_path(&file)
+    #[cfg(windows)]
+    let rel = windows_location_relative(root.path.to_str()?, file.to_str()?)?;
+    #[cfg(not(windows))]
+    let rel = tool_path(&file)
         .strip_prefix(tool_path(&root.path))
         .ok()?
-        .to_str()?;
-    let rel = if cfg!(windows) {
-        path.replace('\\', "/")
-    } else {
-        path.into()
-    };
-    check_path(&rel).ok()?;
+        .to_str()?
+        .to_owned();
     root.read(&rel, "utf-8").ok()?;
     Some(rel)
 }
@@ -268,7 +286,7 @@ impl Client {
         let lang = language_id(&q.path)?;
         let spec = policy.languages.get(lang).ok_or("language_disabled")?;
         let doc = root.read(&q.path, "utf-8")?;
-        let uri = Url::from_file_path(root.path.join(&q.path))
+        let uri = Url::from_file_path(tool_path(&root.path).join(&q.path))
             .map_err(|_| "invalid_uri")?
             .to_string();
         let mut params = json!({"textDocument":{"uri":uri}});
@@ -304,5 +322,35 @@ impl Client {
         server.notify("textDocument/didClose", json!({"textDocument":{"uri":uri}}))?;
         self.0 = Some(server);
         compact(root, &q.method, value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_location_relative_handles_case_verbatim_unc_and_rejects_outside() {
+        let root = r"\\?\C:\Work\项目";
+        assert_eq!(
+            windows_location_relative(root, r"c:\work\项目\src\Main.c").as_deref(),
+            Some("src/Main.c")
+        );
+        assert_eq!(
+            windows_location_relative(root, r"\\?\C:\WORK\项目\src\Main.c").as_deref(),
+            Some("src/Main.c")
+        );
+        assert_eq!(
+            windows_location_relative(r"\\?\UNC\server\share\repo", r"\\SERVER\Share\repo\a.c")
+                .as_deref(),
+            Some("a.c")
+        );
+        for bad in [
+            r"C:\Work2\项目\src\Main.c",
+            r"C:\Work\项目\..\secret.c",
+            r"src\Main.c",
+        ] {
+            assert!(windows_location_relative(root, bad).is_none(), "{bad}");
+        }
     }
 }

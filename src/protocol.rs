@@ -164,7 +164,11 @@ fn respond(session: &mut Option<Session>, line: &[u8]) -> Value {
 pub fn bounded_line<R: BufRead>(input: &mut R, limit: usize) -> Result<Option<Vec<u8>>> {
     let mut line = Vec::new();
     loop {
-        let buf = input.fill_buf().map_err(|_| "read_failed")?;
+        let buf = match input.fill_buf() {
+            Ok(buf) => buf,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("read_failed"),
+        };
         if buf.is_empty() {
             return if line.is_empty() {
                 Ok(None)

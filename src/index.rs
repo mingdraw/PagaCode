@@ -242,14 +242,38 @@ impl Index {
         self.dirty.lock().unwrap_or_else(|e| e.into_inner()).rescan = true;
     }
 
-    fn has_changes(&self) -> bool {
-        let p = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
-        p.rescan || !p.paths.is_empty()
+    fn settle_dirty(&self, root: &Root) -> bool {
+        let mut p = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
+        if p.rescan {
+            return true;
+        }
+        if !cfg!(windows) && !p.paths.is_empty() && p.paths.len() <= 64 {
+            p.paths.retain(|path| {
+                if self.changed.contains(path)
+                    || matches!(path.rsplit('/').next(), Some(".ignore" | ".gitignore"))
+                {
+                    return true;
+                }
+                let Some(old) = self.files.get(path) else {
+                    return true;
+                };
+                std::fs::symlink_metadata(root.path.join(path))
+                    .ok()
+                    .and_then(|md| Entry::from_metadata(&md))
+                    .as_ref()
+                    != Some(old)
+            });
+        }
+        !p.paths.is_empty()
     }
 
     pub fn status(&self) -> Value {
+        let dirty = {
+            let p = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
+            p.rescan || !p.paths.is_empty()
+        };
         json!({"index":self.mode,"watching":self.watcher.is_some(),"files":self.files.len(),
-            "indexed":self.indexed,"dirty":self.has_changes(),"skipped":self.skipped+self.sync_skipped,
+            "indexed":self.indexed,"dirty":dirty,"skipped":self.skipped+self.sync_skipped,
             "incomplete":self.limited||self.pending_index,"revision":self.revision,"graph":self.graph})
     }
 
@@ -534,6 +558,7 @@ impl Index {
         let end = Instant::now() + Duration::from_secs(20);
         self.scan(root, true, end)?;
         self.sync(root, true, end)?;
+        self.settle_dirty(root);
         Ok(self.status())
     }
 
@@ -548,7 +573,7 @@ impl Index {
                 json!({"revision":self.revision,"roots":[],"nodes":[],"edges":[],"incomplete":true}),
             );
         }
-        let pending = self.has_changes()
+        let pending = self.settle_dirty(root)
             || self
                 .graph
                 .as_ref()
@@ -761,7 +786,7 @@ impl Index {
                 }
             }
         }
-        let mut result = json!({"revision":self.revision,"rows":rows,"skipped":skipped,"incomplete":limited||self.has_changes()});
+        let mut result = json!({"revision":self.revision,"rows":rows,"skipped":skipped,"incomplete":limited||self.settle_dirty(root)});
         if more {
             result["next_offset"] = json!(seen - 1);
         } else if let Some(path) = resume {
@@ -836,6 +861,45 @@ mod tests {
     }
 
     #[test]
+    fn reopening_v1_index_rebuilds_unchanged_sources_with_current_symbol_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Main.JAVA"),
+            "class Main { void hello() {} }",
+        )
+        .unwrap();
+        let root = Root::new(&dir.path().canonicalize().unwrap()).unwrap();
+        for mode in [IndexMode::Sqlite, IndexMode::Fts] {
+            let state = tempfile::tempdir().unwrap();
+            let mut old = Index::new(&root, state.path(), mode).unwrap();
+            old.refresh(&root).unwrap();
+            // The old parser stored a matching file stamp but no declarations
+            // for uppercase extensions. No filesystem event follows an upgrade.
+            old.conn.execute_batch(
+                "UPDATE files SET symbols=NULL; DELETE FROM graph_nodes; PRAGMA user_version=1;",
+            ).unwrap();
+            drop(old);
+            let mut reopened = Index::new(&root, state.path(), mode).unwrap();
+            let page = reopened
+                .search(&root, json!({"kind":"symbol","query":"hello"}))
+                .unwrap();
+            assert_eq!(page["rows"][0]["path"], "Main.JAVA", "{page}");
+            assert_eq!(reopened.status()["graph"]["symbols"], 2);
+            drop(reopened);
+            let current = Index::new(&root, state.path(), mode).unwrap();
+            let stamp: String = current
+                .conn
+                .query_row(
+                    "SELECT stamp FROM files WHERE path='Main.JAVA'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(!stamp.is_empty(), "a current cache should be reused");
+        }
+    }
+
+    #[test]
     fn transient_read_failure_is_retried_before_using_fts_candidates() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.rs");
@@ -855,5 +919,49 @@ mod tests {
             idx.search(&root, json!({"query":"retry"})).unwrap()["rows"][0]["path"],
             "x.rs"
         );
+    }
+
+    #[test]
+    fn settle_dirty_clears_unchanged_paths_but_preserves_real_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.rs");
+        std::fs::write(&file, "fn alpha() {}\n").unwrap();
+        let root = Root::new(&dir.path().canonicalize().unwrap()).unwrap();
+        let mut idx = Index::new(&root, dir.path(), IndexMode::Memory).unwrap();
+        let first = idx.search(&root, json!({"query":"alpha"})).unwrap();
+        assert_eq!(first["incomplete"], false);
+
+        idx.dirty.lock().unwrap().paths.insert("a.rs".to_owned());
+        let same = idx
+            .search(
+                &root,
+                json!({"query":"alpha","if_result_sha256":first["result_sha256"]}),
+            )
+            .unwrap();
+        if cfg!(windows) {
+            // The Windows watcher forces a content recheck even when the file
+            // stamp matches because modification timestamps can be preserved.
+            assert_ne!(same["revision"], first["revision"]);
+            assert_eq!(same["rows"], first["rows"]);
+        } else {
+            assert_eq!(same["unchanged"], true);
+        }
+
+        std::fs::write(&file, "fn updated() {}\n").unwrap();
+        idx.dirty.lock().unwrap().paths.insert("a.rs".to_owned());
+        assert!(idx.settle_dirty(&root));
+        let updated = idx.search(&root, json!({"query":"updated"})).unwrap();
+        assert_eq!(updated["rows"][0]["path"], "a.rs");
+
+        idx.dirty.lock().unwrap().paths.insert("new.rs".to_owned());
+        assert!(idx.settle_dirty(&root));
+
+        idx.dirty.lock().unwrap().paths.clear();
+        idx.dirty
+            .lock()
+            .unwrap()
+            .paths
+            .insert(".gitignore".to_owned());
+        assert!(idx.settle_dirty(&root));
     }
 }
