@@ -1,5 +1,7 @@
 # PagaCode
 
+[下载最新版](https://github.com/mingdraw/PagaCode/releases/latest) · [更新记录](CHANGELOG.md)
+
 PagaCode 是 [PagaShell](https://github.com/mingdraw/PagaShell) 的远端代码助手。它在项目所在机器上检索、解析符号、校验补丁、调用 Git、运行预设任务和语言服务器。PagaShell 使用已有 SSH 连接的独立执行通道启动 `pagacode serve`，通过标准输入输出交换有大小限制的 JSON 行。助手不监听网络端口，不建立代理，也不向本机同步整个工作区。
 
 仅在获准的主机与项目上使用。管理方需要允许安装助手和通过 SSH 执行该程序，并明确哪些内容可以返回客户端。只要开启 `code`，片段和差异就可能进入本机、外部 harness 或所选模型的上下文。如果规定源码不得出机，请保留默认的 `status` 权限，并确认状态数据也允许返回。
@@ -134,5 +136,7 @@ python3 scripts/package.py
 集成测试需要 Git 和 rustc。真实语言服务器测试可设置 `PAGACODE_CLANGD` 为可信 clangd 绝对路径，再运行 `cargo test --locked --test stdio native_clangd -- --ignored`。基准仅创建临时合成项目，报告本机 JSON 行往返时间和实际字节数。可选的 `--tokens` 用本地 Node.js 与 `js-tiktoken@1.0.21` 测量结果文本，不调用模型服务。助手运行时不需要这两项依赖。
 
 打包脚本在 `target/artifacts/` 中生成当前平台的压缩包和 SHA-256 校验文件。压缩包包含程序、使用文档、许可证与第三方声明。可通过 `--target` 和 `--bin` 指定已交叉编译的目标与程序路径。可重复传入 `--notice 文件路径` 附加 Cargo 依赖之外的运行库声明。例如使用 LLVM-MinGW 交叉编译 Windows 版时，加入工具链的 `LICENSE.TXT` 和目标目录下的 `COPYING.MinGW-w64-runtime.txt`。
+
+发布前在 [CHANGELOG.md](CHANGELOG.md) 顶部添加与 `Cargo.toml` 版本一致的二级标题（如 `## 0.1.1`），小节使用三级标题。推送 `v0.1.1` 这样的版本标签后，GitHub Actions 会将该版本的内容用作 Release 说明，并把完整更新记录放入各平台压缩包。
 
 参阅 [协议与调用示例](docs/protocol.md)、[验证记录与性能基准](docs/validation.md) 和 [MIT 许可证](LICENSE)。

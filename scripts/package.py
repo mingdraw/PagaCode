@@ -57,6 +57,7 @@ def package(target, exe, out, extra_notices=()):
     members = {
         name: exe.read_bytes(),
         "README.md": (ROOT / "README.md").read_bytes(),
+        "CHANGELOG.md": (ROOT / "CHANGELOG.md").read_bytes(),
         "docs/protocol.md": (ROOT / "docs/protocol.md").read_bytes(),
         "docs/validation.md": (ROOT / "docs/validation.md").read_bytes(),
         "LICENSE": (ROOT / "LICENSE").read_bytes(),

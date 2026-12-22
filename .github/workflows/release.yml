@@ -133,22 +133,33 @@ jobs:
           (root / 'checksums.txt').write_text(''.join(lines), encoding='utf-8')
           PY
           (cd dist && sha256sum --check checksums.txt)
-      - name: Load release notes
-        id: notes
+      - name: Prepare release notes
+        env:
+          RELEASE_NOTES_PATH: ${{ runner.temp }}/release-notes.md
         run: |
-          version="${RELEASE_TAG#v}"
-          test -s ".github/releases/v${version}.md"
-          {
-            echo 'body<<EOF'
-            cat ".github/releases/v${version}.md"
-            echo 'EOF'
-          } >> "$GITHUB_OUTPUT"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          version = os.environ['RELEASE_TAG'].removeprefix('v')
+          heading = f'## {version}'
+          lines = Path('CHANGELOG.md').read_text(encoding='utf-8').splitlines()
+          matches = [i for i, line in enumerate(lines) if line == heading or line.startswith(heading + ' ')]
+          if len(matches) != 1:
+              raise SystemExit(f'Expected one changelog entry for {version}, found {len(matches)}')
+          start = matches[0] + 1
+          end = next((i for i in range(start, len(lines)) if lines[i].startswith('## ')), len(lines))
+          notes = '\n'.join(lines[start:end]).strip()
+          if not notes:
+              raise SystemExit(f'Empty changelog for {version}')
+          Path(os.environ['RELEASE_NOTES_PATH']).write_text(notes + '\n', encoding='utf-8')
+          PY
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ env.RELEASE_TAG }}
           fail_on_unmatched_files: true
-          body: ${{ steps.notes.outputs.body }}
+          body_path: ${{ runner.temp }}/release-notes.md
           files: |
             dist/*.tar.gz
             dist/*.zip
