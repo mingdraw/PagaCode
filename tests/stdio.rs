@@ -134,6 +134,27 @@ impl Client {
 }
 
 #[test]
+fn update_is_an_explicit_cli_command_only() {
+    for args in [&["--help"][..], &["update", "--help"]] {
+        let output = Command::new(BIN).args(args).output().unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("pagacode update"));
+    }
+    for args in [["update", "--unknown"], ["serve", "update"]] {
+        let output = Command::new(BIN).args(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+    let project = Project::new();
+    let mut session = project.open("code");
+    assert_eq!(session.call("update", json!({}))["error"], "access_denied");
+    assert_eq!(
+        session.ok("status", json!({}))["version"],
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+#[test]
 fn registration_builds_declaration_graph_without_returning_source() {
     let p = Project::new();
     p.write("src/Base.java", "class Base {}");

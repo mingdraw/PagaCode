@@ -29,6 +29,20 @@ pagacode register ledger "C:\src\ledger" --code --write --fts
 
 注册命令拒绝覆盖已有 ID。修改或撤销授权时直接编辑或移除配置中对应条目。不要将配置、索引或私钥放入项目树。
 
+### 检查与更新
+
+在安装助手的远端机器上运行。旧版本若没有 `update` 命令，请先从 [GitHub Releases](https://github.com/mingdraw/PagaCode/releases/latest) 手动安装包含该命令的版本。
+
+```sh
+pagacode update --check   # 仅查看当前版本和最新稳定版
+pagacode update           # 有新版才下载、校验并替换当前程序
+pagacode --version
+```
+
+只有显式调用 `update` 才会检查 GitHub。更新按本机系统和架构选择发布包，支持 macOS 和 Linux glibc 的 x86_64、ARM64，以及 Windows x86_64。下载后核对字节数和 SHA-256，试运行新程序的 `--version` 并核对发布版本。相同或更高版本不会被覆盖。
+
+更新需要程序所在目录的写权限，保留项目登记、授权和索引。已有 `serve` 进程继续运行，断开并重新连接项目即可使用新版。Windows 若提示旧程序仍在使用，待旧进程退出后可删除提示中的备份。项目协议没有更新操作，客户端不能通过该协议要求助手自行升级。
+
 ### 接入 Windows
 
 由管理方按照[微软安装说明](https://learn.microsoft.com/zh-cn/windows-server/administration/openssh/openssh_install_firstuse)启用 Windows OpenSSH Server，并允许同一个用户建立普通终端和非交互执行通道。在该用户的可信 `PATH` 目录放置 `pagacode.exe`，然后在远端 PowerShell 中检查并按最小权限登记目录。

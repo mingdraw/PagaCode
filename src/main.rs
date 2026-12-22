@@ -8,6 +8,7 @@ mod process;
 mod protocol;
 mod report;
 mod symbols;
+mod update;
 mod vcs;
 mod windows_ssh;
 

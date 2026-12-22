@@ -213,6 +213,7 @@ pub fn main_cli() -> Result<()> {
         Some("serve") if args.len() == 1 => serve(),
         Some("register") => config::register(&args[1..]),
         Some("ssh") => crate::windows_ssh::run(&args[1..]),
+        Some("update") => crate::update::run(&args[1..]),
         Some("__worker") if args.len() == 4 => process::worker(&args[1], &args[2], &args[3]),
         Some("--version") => {
             println!(
@@ -224,7 +225,7 @@ pub fn main_cli() -> Result<()> {
         }
         Some("--help") | None => {
             println!(
-                "PagaCode\n  pagacode register ID ABSOLUTE_DIRECTORY [--view|--code] [--write] [--sqlite|--fts|--memory]\n  pagacode ssh status  # Windows only\n  pagacode ssh enable [--allow-from IP]  # local administrator approval\n  pagacode serve    # stdio JSON Lines, no network listener\n  pagacode --version"
+                "PagaCode\n  pagacode register ID ABSOLUTE_DIRECTORY [--view|--code] [--write] [--sqlite|--fts|--memory]\n  pagacode ssh status  # Windows only\n  pagacode ssh enable [--allow-from IP]  # local administrator approval\n  pagacode serve    # stdio JSON Lines, no network listener\n  pagacode update [--check]  # latest stable GitHub Release\n  pagacode --version"
             );
             Ok(())
         }
