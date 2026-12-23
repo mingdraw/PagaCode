@@ -89,4 +89,6 @@ cargo build --locked --release
 python3 scripts/package.py
 ```
 
-语言服务器用例需要将上方路径换成可信的本机程序路径。Windows 可在 PowerShell 中设置 `$env:PAGACODE_CLANGD` 后运行对应的 Cargo 命令。打包脚本会重新读取归档内的所有文件核对内容，随后写入同名 `.sha256` 文件。在 `target/artifacts/` 中执行 `shasum -a 256 --check *.sha256` 或 `sha256sum -c *.sha256`。在 PowerShell 中可用 `Get-FileHash -Algorithm SHA256` 核对压缩包。
+语言服务器用例需要将上方路径换成可信的本机程序路径。Windows 可在 PowerShell 中设置 `$env:PAGACODE_CLANGD` 后运行对应的 Cargo 命令。
+
+从 v0.1.2 起，打包脚本会重新读取归档内的所有文件核对内容，随后生成 `checksums.txt`。在 `target/artifacts/` 中执行 `shasum -a 256 --check checksums.txt` 或 `sha256sum -c checksums.txt`。如果只下载了一个发布包，可用 `shasum -a 256 文件名`、`sha256sum 文件名` 或 PowerShell 的 `Get-FileHash -Algorithm SHA256 文件名`，与清单中同名文件的摘要比对。

@@ -10,7 +10,7 @@ fn release(target: &str, bytes: &[u8]) -> Value {
     } else {
         "tar.gz"
     };
-    let name = format!("PagaCode-1.12.3-{target}.{ext}");
+    let name = format!("pagacode_v1.12.3_{target}.{ext}");
     json!({
         "draft":false, "prerelease":false, "tag_name":"v1.12.3",
         "assets":[{
@@ -23,6 +23,14 @@ fn release(target: &str, bytes: &[u8]) -> Value {
 
 fn fixture(data: &[u8]) -> Value {
     release(target(env::consts::OS, env::consts::ARCH).unwrap(), data)
+}
+
+fn program_member(version: &str) -> String {
+    let platform = target(env::consts::OS, env::consts::ARCH).unwrap();
+    format!(
+        "pagacode_v{version}_{platform}/pagacode{}",
+        env::consts::EXE_SUFFIX
+    )
 }
 
 fn fetch<'a>(
@@ -44,17 +52,18 @@ fn fetch<'a>(
 
 #[test]
 fn matches_only_uploaded_official_packages() {
-    for (os, arch, triple) in [
-        ("macos", "aarch64", "aarch64-apple-darwin"),
-        ("macos", "x86_64", "x86_64-apple-darwin"),
-        ("linux", "aarch64", "aarch64-unknown-linux-gnu"),
-        ("linux", "x86_64", "x86_64-unknown-linux-gnu"),
-        ("windows", "x86_64", "x86_64-pc-windows-msvc"),
+    for (os, arch, platform) in [
+        ("macos", "aarch64", "darwin_arm64"),
+        ("macos", "x86_64", "darwin_amd64"),
+        ("linux", "aarch64", "linux_arm64"),
+        ("linux", "x86_64", "linux_amd64"),
+        ("windows", "aarch64", "windows_arm64"),
+        ("windows", "x86_64", "windows_amd64"),
     ] {
-        assert_eq!(target(os, arch), Ok(triple));
-        let mut meta = release(triple, b"pkg");
+        assert_eq!(target(os, arch), Ok(platform));
+        let mut meta = release(platform, b"pkg");
         let parse = |m: &Value| Release::parse(m.to_string().as_bytes()).unwrap().0;
-        assert!(parse(&meta).package(triple).is_ok());
+        assert!(parse(&meta).package(platform).is_ok());
         assert!(parse(&meta).package("unsupported").is_err());
         for (key, value) in [
             ("state", json!("open")),
@@ -70,13 +79,14 @@ fn matches_only_uploaded_official_packages() {
         ] {
             let mut bad = meta.clone();
             bad["assets"][0][key] = value;
-            assert!(parse(&bad).package(triple).is_err(), "{key}");
+            assert!(parse(&bad).package(platform).is_err(), "{key}");
         }
         let duplicate = meta["assets"][0].clone();
         meta["assets"].as_array_mut().unwrap().push(duplicate);
-        assert!(parse(&meta).package(triple).is_err());
+        assert!(parse(&meta).package(platform).is_err());
     }
-    assert!(target("windows", "aarch64").is_err());
+    assert!(target("windows", "x86").is_err());
+    assert!(target("android", "aarch64").is_err());
 }
 
 #[test]
@@ -150,17 +160,48 @@ fn archive_bytes(windows: bool, name: &str, data: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn extracts_only_a_regular_program_at_the_archive_root() {
-    for (windows, name) in [(true, "pagacode.exe"), (false, "pagacode")] {
+fn extracts_only_the_regular_program_in_the_matching_release_directory() {
+    let tar_base = "pagacode_v1.12.3_linux_amd64";
+    let zip_base = "pagacode_v1.12.3_windows_arm64";
+    for (base, extension, name) in [
+        (zip_base, "zip", "pagacode.exe"),
+        (tar_base, "tar.gz", "pagacode"),
+    ] {
+        let windows = extension == "zip";
+        let archive = format!("{base}.{extension}");
+        let member = format!("{base}/{name}");
         let mut out = Vec::new();
-        let data = archive_bytes(windows, name, b"program");
-        archive::extract(Cursor::new(data), &mut out, windows).unwrap();
+        let data = archive_bytes(windows, &member, b"program");
+        archive::extract(Cursor::new(data), &mut out, &archive).unwrap();
         assert_eq!(out, b"program");
-        let other = archive_bytes(windows, &format!("subdir/{name}"), b"wrong");
-        assert!(archive::extract(Cursor::new(other), &mut out, windows).is_err());
-        let empty = archive_bytes(windows, name, b"");
-        assert!(archive::extract(Cursor::new(empty), &mut out, windows).is_err());
+        for wrong in [
+            name.to_string(),
+            format!("subdir/{name}"),
+            format!("{base}/nested/{name}"),
+            member.replace("1.12.3", "1.12.4"),
+        ] {
+            let other = archive_bytes(windows, &wrong, b"wrong");
+            assert!(archive::extract(Cursor::new(other), &mut out, &archive).is_err());
+        }
+        let empty = archive_bytes(windows, &member, b"");
+        assert!(archive::extract(Cursor::new(empty), &mut out, &archive).is_err());
+        assert_eq!(out, b"program");
     }
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.add_symlink(
+        format!("{zip_base}/pagacode.exe"),
+        "other",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        archive::extract(
+            zip.finish().unwrap(),
+            &mut Vec::new(),
+            &format!("{zip_base}.zip")
+        )
+        .is_err()
+    );
     for link in [false, true] {
         let mut writer = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
         let mut header = tar::Header::new_gnu();
@@ -171,11 +212,18 @@ fn extracts_only_a_regular_program_at_the_archive_root() {
         }
         for _ in 0..2 {
             writer
-                .append_data(&mut header, "pagacode", &b"x"[..])
+                .append_data(&mut header, format!("{tar_base}/pagacode"), &b"x"[..])
                 .unwrap();
         }
         let data = writer.into_inner().unwrap().finish().unwrap();
-        assert!(archive::extract(Cursor::new(data), &mut Vec::new(), false).is_err());
+        assert!(
+            archive::extract(
+                Cursor::new(data),
+                &mut Vec::new(),
+                &format!("{tar_base}.tar.gz")
+            )
+            .is_err()
+        );
     }
 }
 
@@ -188,12 +236,7 @@ fn damaged_or_unrunnable_download_preserves_original_and_cleans_up() {
         assert!(update(&path, "1.9.0", false, fetch(&meta, Some(body))).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"old");
     }
-    let name = if cfg!(windows) {
-        "pagacode.exe"
-    } else {
-        "pagacode"
-    };
-    let bytes = archive_bytes(cfg!(windows), name, b"not executable");
+    let bytes = archive_bytes(cfg!(windows), &program_member("1.12.3"), b"not executable");
     assert!(update(&path, "1.9.0", false, fetch(&fixture(&bytes), Some(&bytes))).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"old");
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
@@ -272,16 +315,25 @@ fn validates_the_candidate_before_replacing_only_the_executable() {
             .success()
     );
     let binary = fs::read(&candidate).unwrap();
-    let data = archive_bytes(cfg!(windows), &name, &binary);
+    let data = archive_bytes(cfg!(windows), &program_member("1.12.3"), &binary);
     let metadata = fixture(&data);
     let mut bad_digest = metadata.clone();
     bad_digest["assets"][0]["digest"] = json!(format!("sha256:{}", "0".repeat(64)));
     let error = update(&path, "1.0.0", false, fetch(&bad_digest, Some(&data))).unwrap_err();
     assert!(error.contains("SHA-256"));
     assert_eq!(fs::read(&path).unwrap(), b"old");
-    let mismatch = metadata.to_string().replace("1.12.3", "1.12.4");
+    let wrong_version = archive_bytes(cfg!(windows), &program_member("1.12.4"), &binary);
+    let mismatch = fixture(&wrong_version)
+        .to_string()
+        .replace("1.12.3", "1.12.4");
     let mismatch = serde_json::from_str(&mismatch).unwrap();
-    let error = update(&path, "1.0.0", false, fetch(&mismatch, Some(&data))).unwrap_err();
+    let error = update(
+        &path,
+        "1.0.0",
+        false,
+        fetch(&mismatch, Some(&wrong_version)),
+    )
+    .unwrap_err();
     assert!(error.contains("version check"));
     assert_eq!(fs::read(&path).unwrap(), b"old");
 

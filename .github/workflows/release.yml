@@ -8,7 +8,7 @@ on:
       tag:
         description: Existing version tag to build and publish
         required: true
-        default: v0.1.1
+        default: v0.1.2
 
 permissions:
   contents: read
@@ -38,6 +38,8 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - runner: windows-2022
             target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -99,39 +101,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: pagacode-*
-          path: dist
-          merge-multiple: true
+          path: packages
       - name: Check packages and generate checksums
         run: |
-          python3 - <<'PY'
-          import hashlib
-          import os
-          from pathlib import Path
-
-          root = Path('dist')
-          tag = os.environ['RELEASE_TAG'].removeprefix('v')
-          expected = {
-              f'PagaCode-{tag}-aarch64-apple-darwin.tar.gz',
-              f'PagaCode-{tag}-x86_64-apple-darwin.tar.gz',
-              f'PagaCode-{tag}-aarch64-unknown-linux-gnu.tar.gz',
-              f'PagaCode-{tag}-x86_64-unknown-linux-gnu.tar.gz',
-              f'PagaCode-{tag}-x86_64-pc-windows-msvc.zip',
-          }
-          actual = {path.name for path in root.iterdir() if path.is_file() and not path.name.endswith('.sha256')}
-          if actual != expected:
-              raise SystemExit(f'Unexpected release packages: {actual ^ expected}')
-          for archive in sorted(expected):
-              sidecar = root / f'{archive}.sha256'
-              digest = hashlib.sha256((root / archive).read_bytes()).hexdigest()
-              expected_line = f'{digest}  {archive}\n'
-              if sidecar.read_text(encoding='utf-8') != expected_line:
-                  raise SystemExit(f'Invalid checksum sidecar: {sidecar.name}')
-          lines = [
-              f'{hashlib.sha256((root / name).read_bytes()).hexdigest()}  {name}\n'
-              for name in sorted(expected)
-          ]
-          (root / 'checksums.txt').write_text(''.join(lines), encoding='utf-8')
-          PY
+          python3 scripts/package.py --collect packages --tag "$RELEASE_TAG" --out dist
           (cd dist && sha256sum --check checksums.txt)
       - name: Prepare release notes
         env:
@@ -163,5 +136,4 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/*.zip
-            dist/*.sha256
             dist/checksums.txt

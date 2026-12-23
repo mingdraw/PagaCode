@@ -33,7 +33,11 @@ pagacode register ledger "C:\src\ledger" --code --write --fts
 
 ### 检查与更新
 
-在安装助手的远端机器上运行。旧版本若没有 `update` 命令，请先从 [GitHub Releases](https://github.com/mingdraw/PagaCode/releases/latest) 手动安装包含该命令的版本。
+**v0.1.1 及更早版本需要手动升级一次。** v0.1.1 的更新器只识别旧包名。请从 [GitHub Releases](https://github.com/mingdraw/PagaCode/releases/latest) 下载对应系统和架构的压缩包及 `checksums.txt`，核对 SHA-256 后解压。用压缩包同名目录内的 `pagacode` 或 `pagacode.exe` 替换旧程序，重新连接项目。
+
+包名中的 `darwin` 表示 macOS，`amd64` 表示 x86_64，`arm64` 表示 AArch64。例如，Apple 芯片 Mac 使用 `pagacode_v0.1.2_darwin_arm64.tar.gz`，Windows ARM64 使用 `pagacode_v0.1.2_windows_arm64.zip`。
+
+从 v0.1.2 起，在安装助手的远端机器上运行以下命令即可检查或安装新版。
 
 ```sh
 pagacode update --check   # 仅查看当前版本和最新稳定版
@@ -41,7 +45,7 @@ pagacode update           # 有新版才下载、校验并替换当前程序
 pagacode --version
 ```
 
-只有显式调用 `update` 才会检查 GitHub。更新按本机系统和架构选择发布包，支持 macOS 和 Linux glibc 的 x86_64、ARM64，以及 Windows x86_64。下载后核对字节数和 SHA-256，试运行新程序的 `--version` 并核对发布版本。相同或更高版本不会被覆盖。
+只有显式调用 `update` 才会检查 GitHub。更新按程序的系统和架构选择发布包，支持 macOS、Linux（glibc）和 Windows 的 x86_64 与 ARM64。下载后核对字节数和 SHA-256，试运行新程序的 `--version` 并核对发布版本。相同或更高版本不会被覆盖。
 
 更新需要程序所在目录的写权限，保留项目登记、授权和索引。已有 `serve` 进程继续运行，断开并重新连接项目即可使用新版。Windows 若提示旧程序仍在使用，待旧进程退出后可删除提示中的备份。项目协议没有更新操作，客户端不能通过该协议要求助手自行升级。
 
@@ -130,13 +134,14 @@ cargo test --locked
 cargo test --locked --test stdio native_build_and_diagnostics -- --ignored
 cargo build --release --locked
 python3 scripts/benchmark.py --files 1000 --rounds 15
+python3 -B -m unittest discover -s tests -p 'package_test.py'
 python3 scripts/package.py
 ```
 
 集成测试需要 Git 和 rustc。真实语言服务器测试可设置 `PAGACODE_CLANGD` 为可信 clangd 绝对路径，再运行 `cargo test --locked --test stdio native_clangd -- --ignored`。基准仅创建临时合成项目，报告本机 JSON 行往返时间和实际字节数。可选的 `--tokens` 用本地 Node.js 与 `js-tiktoken@1.0.21` 测量结果文本，不调用模型服务。助手运行时不需要这两项依赖。
 
-打包脚本在 `target/artifacts/` 中生成当前平台的压缩包和 SHA-256 校验文件。压缩包包含程序、使用文档、许可证与第三方声明。可通过 `--target` 和 `--bin` 指定已交叉编译的目标与程序路径。可重复传入 `--notice 文件路径` 附加 Cargo 依赖之外的运行库声明。例如使用 LLVM-MinGW 交叉编译 Windows 版时，加入工具链的 `LICENSE.TXT` 和目标目录下的 `COPYING.MinGW-w64-runtime.txt`。
+打包脚本在 `target/artifacts/` 中生成当前平台的压缩包和 `checksums.txt`。压缩包包含程序、使用文档、许可证与第三方声明。可通过 `--target` 和 `--bin` 指定已交叉编译的目标与程序路径。可重复传入 `--notice 文件路径` 附加 Cargo 依赖之外的运行库声明。例如使用 LLVM-MinGW 交叉编译 Windows 版时，加入工具链的 `LICENSE.TXT` 和目标目录下的 `COPYING.MinGW-w64-runtime.txt`。
 
-发布前在 [CHANGELOG.md](CHANGELOG.md) 顶部添加与 `Cargo.toml` 版本一致的二级标题（如 `## 0.1.1`），小节使用三级标题。推送 `v0.1.1` 这样的版本标签后，GitHub Actions 会将该版本的内容用作 Release 说明，并把完整更新记录放入各平台压缩包。
+发布前在 [CHANGELOG.md](CHANGELOG.md) 顶部添加与 `Cargo.toml` 版本一致的二级标题（如 `## 0.1.2`），小节使用三级标题。推送 `v0.1.2` 这样的版本标签后，GitHub Actions 会将该版本的内容用作 Release 说明，并把完整更新记录放入各平台压缩包。发布流程会先核对六个构建的校验值，再上传六个压缩包和一份汇总的 `checksums.txt`。
 
 参阅 [协议与调用示例](docs/protocol.md)、[验证记录与性能基准](docs/validation.md) 和 [MIT 许可证](LICENSE)。

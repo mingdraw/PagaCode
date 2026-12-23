@@ -61,11 +61,12 @@ struct Asset {
 
 fn target(os: &str, arch: &str) -> Result<&'static str> {
     match (os, arch) {
-        ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
-        ("macos", "x86_64") => Ok("x86_64-apple-darwin"),
-        ("linux", "aarch64") => Ok("aarch64-unknown-linux-gnu"),
-        ("linux", "x86_64") => Ok("x86_64-unknown-linux-gnu"),
-        ("windows", "x86_64") => Ok("x86_64-pc-windows-msvc"),
+        ("macos", "aarch64") => Ok("darwin_arm64"),
+        ("macos", "x86_64") => Ok("darwin_amd64"),
+        ("linux", "aarch64") => Ok("linux_arm64"),
+        ("linux", "x86_64") => Ok("linux_amd64"),
+        ("windows", "aarch64") => Ok("windows_arm64"),
+        ("windows", "x86_64") => Ok("windows_amd64"),
         _ => Err("no PagaCode release for this platform"),
     }
 }
@@ -95,12 +96,12 @@ impl Release {
     }
 
     fn package(&self, target: &str) -> Result<&Asset> {
-        let ext = if target.contains("-windows-") {
+        let ext = if target.starts_with("windows_") {
             "zip"
         } else {
             "tar.gz"
         };
-        let name = format!("PagaCode-{}-{target}.{ext}", &self.tag_name[1..]);
+        let name = format!("pagacode_{}_{target}.{ext}", self.tag_name);
         let mut items = self.assets.iter().filter(|a| a.name == name);
         let asset = items
             .next()
@@ -237,7 +238,7 @@ fn update<R: Read>(
         .path()
         .join(format!("pagacode{}", env::consts::EXE_SUFFIX));
     let mut output = File::create_new(&candidate).map_err(|_| "cannot stage PagaCode")?;
-    archive::extract(file, &mut output, asset.name.ends_with(".zip"))?;
+    archive::extract(file, &mut output, &asset.name)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

@@ -1,5 +1,19 @@
 # 更新记录
 
+## 0.1.2
+
+### 安装包与更新
+
+- 新增 Windows ARM64 原生包。macOS、Linux（glibc）和 Windows 均提供 `amd64` 与 `arm64` 两种架构。
+- 包名统一为 `pagacode_v0.1.2_系统_架构`。macOS（`darwin`）和 Linux 使用 `.tar.gz`，Windows 使用 `.zip`。解压后，程序和文档都在与压缩包同名的目录中。
+- 六个压缩包共用一份 `checksums.txt`，其中列出每个包的 SHA-256。新版 `pagacode update` 已适配新的包名和目录结构。
+
+### 升级说明
+
+**从 v0.1.1 或更早版本升级时，请手动安装一次。** v0.1.1 的更新器只识别旧包名。下载对应系统和架构的压缩包，核对校验值后解压，用其中的 `pagacode` 或 `pagacode.exe` 替换旧程序。项目登记和授权保持不变，重新连接项目即可使用新版。此后可使用 `pagacode update`。
+
+[安装与更新](https://github.com/mingdraw/PagaCode/blob/v0.1.2/README.md#检查与更新) · [完整变更 v0.1.1…v0.1.2](https://github.com/mingdraw/PagaCode/compare/v0.1.1...v0.1.2)
+
 ## 0.1.1
 
 ### 命令行更新与代码检索
