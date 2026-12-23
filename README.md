@@ -142,6 +142,8 @@ python3 scripts/package.py
 
 打包脚本在 `target/artifacts/` 中生成当前平台的压缩包和 `checksums.txt`。压缩包包含程序、使用文档、许可证与第三方声明。可通过 `--target` 和 `--bin` 指定已交叉编译的目标与程序路径。可重复传入 `--notice 文件路径` 附加 Cargo 依赖之外的运行库声明。例如使用 LLVM-MinGW 交叉编译 Windows 版时，加入工具链的 `LICENSE.TXT` 和目标目录下的 `COPYING.MinGW-w64-runtime.txt`。
 
-发布前在 [CHANGELOG.md](CHANGELOG.md) 顶部添加与 `Cargo.toml` 版本一致的二级标题（如 `## 0.1.2`），小节使用三级标题。推送 `v0.1.2` 这样的版本标签后，GitHub Actions 会将该版本的内容用作 Release 说明，并把完整更新记录放入各平台压缩包。发布流程会先核对六个构建的校验值，再上传六个压缩包和一份汇总的 `checksums.txt`。
+CI 只在 GitHub Actions 中手动运行。推送 `v*` 标签只触发 Release，构建和核验安装包。也可手动选择已有标签发布。
+
+发布前在 [CHANGELOG.md](CHANGELOG.md) 顶部添加与 `Cargo.toml` 版本一致的二级标题（如 `## 0.1.2`），小节使用三级标题。发布流程会将该版本的内容用作 Release 说明，把完整更新记录放入各平台压缩包。核对六个构建的校验值后，上传六个压缩包和一份汇总的 `checksums.txt`。
 
 参阅 [协议与调用示例](docs/protocol.md)、[验证记录与性能基准](docs/validation.md) 和 [MIT 许可证](LICENSE)。
