@@ -248,3 +248,7 @@ python3 scripts/package.py
 - **发布规范**：GitHub Actions CI 仅按需手动触发；推送 `v*` 标签直接构建 6 个平台压缩包与汇总 `checksums.txt` 并发布 Release，发布说明自动提取自 [CHANGELOG.md](CHANGELOG.md) 顶部与 `Cargo.toml` 版本一致的二级标题章节。
 
 协议规范参阅 [docs/protocol.md](docs/protocol.md)，完整测试与性能基准参阅 [docs/validation.md](docs/validation.md) · 本项目基于 [MIT](LICENSE) 许可证开源。
+
+## 社区
+
+欢迎前往 [LINUX DO](https://linux.do/) 社区分享与交流使用体验，或通过 [GitHub Issues](https://github.com/mingdraw/PagaCode/issues) 提交缺陷报告与功能建议。
